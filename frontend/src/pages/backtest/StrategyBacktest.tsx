@@ -3097,34 +3097,6 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed }: {
               <div className={settingsTab === 'conditions' ? 'space-y-3' : 'hidden'}>
                 <p className="text-[11px] leading-5 text-muted/70">决定哪些股票进入候选：基础过滤 → 策略参数 → 叠加条件，逐层收紧；此处改动只影响本次回测，不会保存。</p>
 
-                <ConfigSection title="策略参数" hint="自动限制 min/max">
-                  {detail.params.length > 0 ? (
-                    <div className="space-y-4">
-                      {groupParams(visibleParams(detail.params, strategyParams)).map((g, gi) => (
-                        <div key={g.name ?? `ug${gi}`}>
-                          {g.name && (
-                            <div className="mb-2 border-b border-border/40 pb-1 text-[11px] font-medium text-muted">{g.name}</div>
-                          )}
-                          {/* 命名组横排（如「入池开关 + 止盈 + 锁定」同组一行）；无名组回退网格 */}
-                          <div className={g.name ? 'flex flex-wrap items-end gap-x-4 gap-y-3' : 'grid grid-cols-1 gap-3 sm:grid-cols-2'}>
-                            {g.items.map(param => (
-                              <StrategyParamInput
-                                key={param.id}
-                                param={param}
-                                value={strategyParams[param.id]}
-                                onChange={handleStrategyParamChange}
-                                onApplyValues={handleStrategyParamApply}
-                              />
-                            ))}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="text-xs text-muted">当前策略没有可调参数。</div>
-                  )}
-                </ConfigSection>
-
                 <ConfigSection title="基础过滤" hint="用于候选池">
                   <label className="flex items-center gap-2 text-xs text-secondary">
                     <input
@@ -3218,7 +3190,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed }: {
                                 param={param}
                                 value={strategyParams[param.id]}
                                 onChange={handleStrategyParamChange}
-                                onApplyValues={values => setStrategyParams(prev => ({ ...prev, ...values }))}
+                                onApplyValues={handleStrategyParamApply}
                               />
                             ))}
                           </div>
