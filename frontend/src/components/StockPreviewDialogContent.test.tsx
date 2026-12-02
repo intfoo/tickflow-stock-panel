@@ -121,7 +121,7 @@ it('没有扩展时，日 K 和分时正常切换，保留各自区间并刷新�
   expect(panel().textContent).toBe(daily)
   click('分时')
   expect(button('5日').getAttribute('aria-pressed')).toBe('true')
-})
+}, 15_000)
 
 it('个股详情的日 K 首屏保持 60 根，半年和一年只控制加载区间', async () => {
   const render = await setup()

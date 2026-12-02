@@ -3,6 +3,7 @@
 // right=0.6, 后端 isinstance(int,float) 一直合法) 时, 前端 c.right.startsWith
 // 直接 TypeError, 整页渲染崩、错误边界兜底。用真实接口数据结构 + ExtensionBoundary
 // 复刻页面挂载路径, 断言边界不再触发、条件正常显示。
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -76,16 +77,19 @@ function render(ui: React.ReactNode) {
 }
 
 it('信号库页: 数字右值条件不再触发错误边界, 正常渲染', async () => {
-  render(
-    <ExtensionBoundary extensionId="official.signals">
-      <Signals />
-    </ExtensionBoundary>,
-  )
-  await new Promise(r => setTimeout(r, 120))
-  expect(container!.textContent).not.toContain('暂时不可用')
-  expect(container!.textContent).toContain('信号库')
-  // 数字右值条件正常显示 (不再因 .startsWith 崩溃)
-  expect(container!.textContent).toContain('0.6')
+  await act(async () => {
+    render(
+      <ExtensionBoundary extensionId="official.signals">
+        <Signals />
+      </ExtensionBoundary>,
+    )
+  })
+  await vi.waitFor(() => {
+    expect(container!.textContent).not.toContain('暂时不可用')
+    expect(container!.textContent).toContain('信号库')
+    // 数字右值条件正常显示 (不再因 .startsWith 崩溃)
+    expect(container!.textContent).toContain('0.6')
+  }, { timeout: 2000 })
 })
 
 it('条件编辑器: 数字右值不抛错, 常量输入正常挂载', async () => {
