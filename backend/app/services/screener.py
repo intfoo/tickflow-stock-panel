@@ -15,8 +15,8 @@ from pathlib import Path
 
 import polars as pl
 
-from app.parquet import scan_enriched_parquet
-from app.tickflow.repository import KlineRepository
+from app.parquet import parquet_glob, scan_enriched_parquet
+from app.repository import KlineRepository
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +32,7 @@ def enriched_history_days(data_dir, asset_type: str = "stock", as_of: date | Non
     按 date=* 分区目录名计数 (目录列举 O(天数)), 不读 parquet 内容 —
     只做数据充足性提示, 不进入指标计算路径。
     """
-    from app.tickflow.repository import enriched_dirname
+    from app.repository import enriched_dirname
 
     root = Path(data_dir) / enriched_dirname(asset_type)
     if not root.exists():
@@ -91,7 +91,7 @@ class ScreenerService:
     def __init__(self, repo: KlineRepository, asset_type: str = "stock") -> None:
         self.repo = repo
         self.asset_type = asset_type
-        from app.tickflow.repository import enriched_dirname
+        from app.repository import enriched_dirname
         self._enriched_dirname = enriched_dirname(asset_type)
 
     @staticmethod
@@ -144,7 +144,7 @@ class ScreenerService:
             return pl.DataFrame()
 
         try:
-            df = pl.read_parquet(target_parquet)
+            df = pl.read_parquet(target_parquet, glob=False)
         except Exception as e:  # noqa: BLE001
             logger.warning("load_enriched_for_date failed: %s", e)
             return pl.DataFrame()
@@ -175,7 +175,7 @@ class ScreenerService:
             if not target_parquet.exists():
                 continue
             try:
-                lf = pl.scan_parquet(target_parquet)
+                lf = pl.scan_parquet(target_parquet, glob=False)
                 cols = lf.collect_schema().names()
             except Exception as e:  # noqa: BLE001
                 logger.warning("load_prior_consecutive scan failed for %s: %s", candidate, e)
@@ -240,7 +240,7 @@ class ScreenerService:
 
         try:
             lf = (
-                scan_enriched_parquet(str(enriched_dir / "**" / "*.parquet"))
+                scan_enriched_parquet(parquet_glob(enriched_dir))
                 .filter(
                     (pl.col("date") >= start)
                     & (pl.col("date") <= target_date)
@@ -327,7 +327,7 @@ class ScreenerService:
 
         try:
             lf = (
-                scan_enriched_parquet(str(enriched_dir / "**" / "*.parquet"))
+                scan_enriched_parquet(parquet_glob(enriched_dir))
                 .filter((pl.col("date") >= start) & (pl.col("date") <= target_date))
                 .sort(["symbol", "date"])
             )

@@ -9,6 +9,7 @@ import type { DashboardItem } from './layout'
 // api.saveDashboardLayout 打桩捕获 PUT 载荷
 const saveMock = vi.fn((_layout: unknown) => Promise.resolve({ dashboard_layout: null }))
 vi.mock('@/lib/api', () => ({
+  API_BASE: '',
   api: { saveDashboardLayout: (layout: unknown) => saveMock(layout) },
 }))
 

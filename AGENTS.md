@@ -12,3 +12,9 @@
 - 以实际验证结果作为完成标准。
 - 分支与提交规则遵循 [`FORKING.md`](FORKING.md)：禁止在 `main` 提交，个人工作走 `dev-main` 及功能分支。
 - fork 私有开发知识见 [`docs/DEV_NOTES.md`](docs/DEV_NOTES.md)（ETF 实时行情接入等场景说明，后续按主题追加）。
+
+## 按任务找现行契约
+
+- 对接已部署的 TSP、选择 MCP 或调用 Open API，先读 [AI 接入指南](docs/ai-integration.md)。
+- 编写可导入的配置、指标、资源或插件，先查 [文档导航](docs/README.md) 和 [统一导入](docs/extension-packages.md)，再读对应契约。
+- 运行策略回测或引擎研究，先核对 [回测证据](docs/backtest-evidence.md) 与 [引擎研究](docs/engine-platform/workbench-research-jobs.md)。配置、包版本和验收结果按目标部署实际返回值记录。

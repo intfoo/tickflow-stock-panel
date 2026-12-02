@@ -11,7 +11,7 @@ services:
     image: ghcr.io/intfoo/tickflow-stock-panel:latest
     container_name: tickflow-stock-panel
     ports:
-      - "${HOST:-0.0.0.0}:${PORT:-3018}:3018"
+      - "${HOST:-127.0.0.1}:${PORT:-3018}:3018"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     env_file:

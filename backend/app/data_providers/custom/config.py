@@ -1,4 +1,11 @@
-"""Custom HTTP data source configuration."""
+"""Custom HTTP data source configuration.
+
+Fork extension of the shared ``tivelo_data.http.config``: keeps the same
+schema and validation rules (including the upstream research profiles and
+minute mapping checks) and additionally supports the private ``etf``
+dataset used by the fork's ETF daily/minute pipelines.
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -10,6 +17,14 @@ import yaml
 DatasetName = Literal["daily", "etf", "adj_factor", "realtime", "minute", "depth5", "full_minute", "financial"]
 DEFAULT_TIMEOUT = 30.0
 MAX_TIMEOUT = 300.0
+CN_RAW_DAILY_PROFILE = "cn.equity.regular.raw.lot100.v1"
+CN_EX_FACTOR_PROFILE = "cn.equity.ex-factor.events.v1"
+CN_RAW_MINUTE_PROFILES = {
+    "cn.equity.regular.1m.raw.lot100.start.v1": "start",
+    "cn.equity.regular.1m.raw.lot100.end.v1": "end",
+}
+MINUTE_PRICES = ("open", "high", "low", "close")
+MINUTE_NUMERIC_SCALES = {"value * 100": 2, "value / 100": -2, "value / 10000": -4}
 
 
 @dataclass(frozen=True)
@@ -40,6 +55,7 @@ class DatasetConfig:
     # realtime 比例字段(change_pct/amplitude/turnover_rate)的单位声明:
     # "percent"(返回 3.66 表示 3.66%)或 "decimal"(返回 0.0366 表示 3.66%)。
     pct_unit: str | None = None
+    research_profile: str | None = None
 
 
 @dataclass(frozen=True)
@@ -52,6 +68,30 @@ class CustomSourceConfig:
 
     def has_dataset(self, name: DatasetName) -> bool:
         return name in self.datasets
+
+
+def minute_mapping_error(dataset: DatasetConfig, auth: AuthConfig) -> str | None:
+    """Validate the declared minute endpoint before the first request."""
+    fields = set(dataset.field_map.values())
+    if not {"symbol", "datetime", "volume", *MINUTE_PRICES} <= fields:
+        return "Minute source requires symbol, datetime, OHLC and volume"
+    if len(fields) != len(dataset.field_map):
+        return "Minute source has duplicate mapped fields"
+    if not dataset.url or dataset.method not in ("GET", "POST"):
+        return "Minute source requires a GET or POST endpoint"
+    if any(limit is not None and limit < 1 for limit in (dataset.batch, dataset.rpm)):
+        return "Minute batch and rate limits must be positive"
+    names = [dataset.symbols_param, dataset.start_param, dataset.end_param]
+    names.extend(key for key in (dataset.asset_type_param, dataset.freq_param) if key)
+    if auth.type == "query":
+        names.append(auth.param)
+    if len(names) != len(set(names)):
+        return "Minute scope, frequency, asset and authentication parameters must be distinct"
+    for field_name, expression in dataset.transforms.items():
+        if (field_name not in fields or field_name not in (*MINUTE_PRICES, "volume", "amount")
+                or expression.strip() not in MINUTE_NUMERIC_SCALES):
+            return "Minute research transforms support numeric units only; supply local ISO timestamps"
+    return None
 
 
 def _auth_from_dict(raw: dict[str, Any] | None) -> AuthConfig:
@@ -99,6 +139,7 @@ def _dataset_from_dict(raw: dict[str, Any]) -> DatasetConfig:
         asset_type_param=(str(raw.get("asset_type_param") or "").strip() or None),
         freq_param=(str(raw.get("freq_param") or "").strip() or None),
         pct_unit=pct_unit,
+        research_profile=raw.get("research_profile"),
     )
 
 
