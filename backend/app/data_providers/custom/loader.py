@@ -71,6 +71,8 @@ def load_all(path: Path | None = None, *, include_plugins: bool = True) -> None:
     base = path or data_sources_dir()
     base.mkdir(parents=True, exist_ok=True)
     for file in sorted([*base.glob("*.yaml"), *base.glob("*.yml")]):
+        if file.name.startswith("."):
+            continue
         try:
             config = load_config(file)
             provider = GenericHTTPProvider(config)
@@ -141,39 +143,41 @@ def plugin_dir_of(name: str) -> Path:
     return plugins_dir() / (name or "")
 
 
-def probe_plugin_key(name: str, api_key: str) -> tuple[bool, str]:
+def probe_plugin_key(name: str, api_key: str) -> tuple[bool | None, str]:
     """调用插件的 probe_api_key(key) 探测候选 Key(不落盘)。
 
     约定: 声明了 api_key_env 的插件, 其 entry 模块提供模块级
-    probe_api_key(key) -> (ok, reason)。未声明或未提供 → (False, 原因)。
+    probe_api_key(key) -> (ok, reason)。插件可返回 None 表示验证未完成。
     """
     manifest = plugin_manifest(name)
     if manifest is None:
-        return False, f"插件 '{name}' 不存在"
+        return None, f"插件 '{name}' 不存在"
     if not manifest.get("api_key_env"):
-        return False, f"插件 '{name}' 不支持在界面配置 Key"
+        return None, f"插件 '{name}' 不支持在界面配置 Key"
     entry = str(manifest.get("entry") or "")
     if ":" not in entry:
-        return False, f"插件 '{name}' entry 非法"
+        return None, f"插件 '{name}' entry 非法"
     try:
         if _PLUGIN_STATUS.get(name, {}).get("origin") == "external":
             from . import packages
             if not packages.read_state(name).get("enabled", True):
-                return False, "请先启用插件"
+                return None, "请先启用插件"
             module = packages.import_module(manifest, entry.split(":", 1)[0])
         else:
             module = importlib.import_module(entry.split(":", 1)[0])
     except Exception:  # noqa: BLE001 — do not disclose plugin exception payloads
-        return False, "插件模块加载失败，请检查依赖与兼容范围"
+        return None, "插件模块加载失败，请检查依赖与兼容范围"
     probe = getattr(module, "probe_api_key", None)
     if probe is None:
-        return False, f"插件 '{name}' 未提供 Key 探测"
+        return None, f"插件 '{name}' 未提供 Key 探测"
     try:
         ok, reason = probe(api_key)
-        return bool(ok), (str(reason).replace(api_key, "[已隐藏]")
-                          if _PLUGIN_STATUS.get(name, {}).get("origin") == "external" else str(reason))
+        message = str(reason) if reason is not None else ""
+        if api_key:
+            message = message.replace(api_key, "[已隐藏]")
+        return (None if ok is None else bool(ok)), message
     except Exception:  # noqa: BLE001 — plugin exceptions may contain credentials
-        return False, "Key 探测失败，请检查凭据、网络与接口权限"
+        return None, "Key 探测未完成，请检查数据源依赖与连接"
 
 
 def install_plugin(name: str) -> tuple[bool, str]:
@@ -451,8 +455,8 @@ def _config_to_dict(config: CustomSourceConfig) -> dict:
                 "start_param": ds.start_param,
                 "end_param": ds.end_param,
             } if ds_name != "realtime" else {}),
-            **({"asset_type_param": ds.asset_type_param} if ds_name in {"minute", "daily", "etf"} and ds.asset_type_param else {}),
-            **({"freq_param": ds.freq_param} if ds_name == "minute" and ds.freq_param else {}),
+            **({"asset_type_param": ds.asset_type_param} if ds_name in {"daily", "etf", "adj_factor", "minute", "full_minute"} and ds.asset_type_param else {}),
+            **({"freq_param": ds.freq_param} if ds_name in {"minute", "full_minute"} and ds.freq_param else {}),
             **({"pct_unit": ds.pct_unit} if ds_name == "realtime" and ds.pct_unit else {}),
             **({"research_profile": ds.research_profile} if ds.research_profile else {}),
         }
@@ -605,11 +609,11 @@ def _sanitize_dataset(ds_name: str, ds_cfg: dict) -> dict:
         if pct_unit not in ("percent", "decimal"):
             raise ValueError(f"{ds_name}: pct_unit 必须是 percent 或 decimal")
         out["pct_unit"] = pct_unit
-    if ds_name in {"minute", "daily", "etf"}:
+    if ds_name in {"daily", "etf", "adj_factor", "minute", "full_minute"}:
         asset_type_param = str(ds_cfg.get("asset_type_param") or "").strip()
         if asset_type_param:
             out["asset_type_param"] = asset_type_param
-    if ds_name == "minute":
+    if ds_name in {"minute", "full_minute"}:
         freq_param = str(ds_cfg.get("freq_param") or "").strip()
         if freq_param:
             out["freq_param"] = freq_param
@@ -618,14 +622,9 @@ def _sanitize_dataset(ds_name: str, ds_cfg: dict) -> dict:
         out.get("start_param", "start_time"),
         out.get("end_param", "end_time"),
     ]
-    if ds_name in {"minute", "daily", "etf"}:
-        request_params.extend(
-            name for name in (out.get("asset_type_param"),) if name
-        )
-    if ds_name == "minute":
-        request_params.extend(
-            name for name in (out.get("freq_param"),) if name
-        )
+    request_params.extend(
+        name for name in (out.get("asset_type_param"), out.get("freq_param")) if name
+    )
     duplicates = sorted({
         name for name in request_params if request_params.count(name) > 1
     })

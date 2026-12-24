@@ -15,9 +15,11 @@ from pydantic import BaseModel, Field
 from app.db_safe import quote_ident
 from app.market_time import CN_TZ, cn_today
 from app.price_limits import (
+    daily_candle_events,
     polars_is_risk_warning_name,
     polars_limit_price,
     polars_price_limit_pct,
+    polars_tick_scale,
 )
 from app.services import watchlist
 from app.services.watchlist_csv import import_watchlist_codes, import_watchlist_csv
@@ -111,10 +113,17 @@ def _with_names(rows: list[dict], request: Request) -> list[dict]:
         return rows
     try:
         # 股票 + ETF 名称统一由 repo.get_name_map 解析, 自选列表可混合持有
-        name_by_symbol = request.app.state.repo.get_name_map([r.get("symbol") for r in rows])
-        if not name_by_symbol:
-            return rows
-        return [{**row, "name": name_by_symbol.get(row.get("symbol"))} for row in rows]
+        repo = request.app.state.repo
+        name_by_symbol = repo.get_name_map([r["symbol"] for r in rows])
+        resolve = getattr(repo, "resolve_asset_type", None)
+        return [
+            {
+                **row,
+                "name": name_by_symbol.get(row["symbol"], row.get("name")),
+                **({"asset_type": resolve(row["symbol"])} if resolve else {}),
+            }
+            for row in rows
+        ]
     except Exception as e:  # noqa: BLE001
         logger.debug("attach watchlist names failed: %s", e)
         return rows
@@ -504,6 +513,7 @@ def _latest_watchlist_rows(frame: pl.DataFrame, symbols: list[str]) -> pl.DataFr
 def watchlist_enriched(
     request: Request,
     ext_columns: str | None = Query(None, description="逗号分隔的 ext 列: config_id.field_name"),
+    include_events: bool = False,
 ):
     """自选 enriched 数据 — 直接从 enriched 最新日读取, 无重计算。
 
@@ -622,11 +632,10 @@ def watchlist_enriched(
 
     # 选择内置需要的列
     keep = [c for c in _WATCHLIST_COLS + ["name", "float_shares", "asset_type", "prepared_daily"] if c in df.columns]
-    df = df.select(keep)
+    # K 线保留引擎判定价（含容差、无价格限制日），展示列的跌停价稍后按昨收现算。
+    df = df.select(*keep, daily_candle_events(df)) if include_events else df.select(keep)
 
-    # 涨跌停价 (交易所整数分半进位口径, 仅股票): prev_close/名称已在行上, 对自选的
-    # 几十~几百行向量化现算为亚毫秒级, 不写回 enriched 存储。ETF (跨境/债券 5% 等)
-    # 与指数的涨跌幅规则不在 price_limits 覆盖内, 置 null 由前端渲染 "—"。
+    # 股票和 ETF 各自按报价日期与最小价位计算，指数不显示涨跌停价。
     as_of_date = as_of if isinstance(as_of, date) else None
     if as_of_date is None and as_of:
         try:
@@ -634,19 +643,21 @@ def watchlist_enriched(
         except ValueError:
             as_of_date = None
     if {"symbol", "prev_close", "name", "asset_type"}.issubset(df.columns) and as_of_date is not None:
+        quote_date = pl.col("date").cast(pl.Date, strict=False) if "date" in df.columns else pl.lit(None)
+        fallback = pl.when(pl.col("asset_type") == "etf").then(pl.lit(etf_date)).otherwise(pl.lit(cache_date))
         pct = polars_price_limit_pct(
             pl.col("symbol"),
-            pl.lit(as_of_date),
+            pl.coalesce(quote_date, fallback.cast(pl.Date, strict=False), pl.lit(as_of_date)),
             polars_is_risk_warning_name(pl.col("name")),
         )
-        stock_with_prev = (pl.col("asset_type") == "stock") & pl.col("prev_close").is_not_null()
+        priced = pl.col("asset_type").is_in(["stock", "etf"]) & pl.col("prev_close").is_not_null()
         df = df.with_columns(
-            pl.when(stock_with_prev)
-            .then(polars_limit_price(pl.col("prev_close"), pct, up=True))
+            pl.when(priced)
+            .then(polars_limit_price(pl.col("prev_close"), pct, up=True, scale=polars_tick_scale()))
             .otherwise(None)
             .alias("limit_up_price"),
-            pl.when(stock_with_prev)
-            .then(polars_limit_price(pl.col("prev_close"), pct, up=False))
+            pl.when(priced)
+            .then(polars_limit_price(pl.col("prev_close"), pct, up=False, scale=polars_tick_scale()))
             .otherwise(None)
             .alias("limit_down_price"),
         )

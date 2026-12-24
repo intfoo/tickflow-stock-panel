@@ -15,6 +15,8 @@ from pydantic import Field, TypeAdapter, model_validator
 from tivelo_contracts.base import Contract, Digest, canonical_bytes, parse_json
 from tivelo_contracts.signatures import MAX_ENVELOPE, decode_base64url, verify_envelope
 
+from app.services.fs_utils import link_or_create_exclusive
+
 from .bundle import ENGINES, Wheel, digest, load_bundle, read_limited, version_tree, wheel_files
 
 
@@ -63,7 +65,7 @@ def publish_file(path, payload):
                 stream.flush()
                 os.fsync(stream.fileno())
             with suppress(FileExistsError):
-                os.link(staged, path)
+                link_or_create_exclusive(staged, path)
     if path.is_symlink() or not path.is_file() or read_limited(path) != payload:
         raise ValueError("已有引擎制品与预期不同")
 
@@ -122,7 +124,10 @@ class DesktopStore:
                             register_original(db, self.baseline_id)
                             db.execute("PRAGMA user_version=1")
                     db.commit()
-                db.execute("PRAGMA busy_timeout=0")
+                # Maintenance must fail promptly when a running instance owns a read lock.
+                # Readers keep the connection timeout so a concurrent upgrade can commit.
+                if maintenance:
+                    db.execute("PRAGMA busy_timeout=0")
                 db.execute("BEGIN EXCLUSIVE" if maintenance else "BEGIN")
                 supported = (3,) if managed else ((1, 2) if coordinator else (1,))
                 if db.execute("PRAGMA user_version").fetchone()[0] not in supported:

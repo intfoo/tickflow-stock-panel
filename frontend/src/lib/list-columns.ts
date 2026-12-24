@@ -10,8 +10,14 @@ export type ColumnSource =
   | { type: 'ext'; configId: string; fieldName: string; fieldLabel?: string; fieldType?: string }
   | { type: 'computed'; key: string }
 
-/** 扩展列字符串值渲染配置 */
-export interface ExtColumnDisplayConfig {
+/** 扩展数据柱状图默认按原始值正负分色，与文字显示规则独立。 */
+export interface ExtBarConfig {
+  barColorMode?: 'sign' | 'single'
+  barColors?: { positive: string; negative: string }
+}
+
+/** 扩展列显示配置 */
+export interface ExtColumnDisplayConfig extends ExtBarConfig {
   /** 显示模式: tag=分隔为标签, text=纯文本 */
   displayMode: 'tag' | 'text'
   /** 自定义分隔符，留空使用默认 [、,，;；-] */
@@ -45,6 +51,35 @@ export interface ExtColumnDisplayConfig {
   chartDays?: number
 }
 
+// 与列表日 K 和分时图同色。
+const DEFAULT_BAR_COLORS = { positive: '#C74040', negative: '#2D9B65' }
+
+export function resolveExtBarColors(cfg?: ExtBarConfig) {
+  if (cfg?.barColorMode === 'single') return
+  if (!cfg?.barColors) return DEFAULT_BAR_COLORS
+  const hex = (value: unknown, fallback: string) =>
+    typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? value : fallback
+  return {
+    positive: hex(cfg.barColors.positive, DEFAULT_BAR_COLORS.positive),
+    negative: hex(cfg.barColors.negative, DEFAULT_BAR_COLORS.negative),
+  }
+}
+
+/** 正/负/零三类值的符号模板。{n} 代表数值绝对值 (小数位由 decimals 控制)。
+ *
+ *  一次机制覆盖所有符号需求, 不必每加一种符号就加一个布尔开关:
+ *    {positive: "+{n}"}                    → +16 / -20 / 0
+ *    {positive: "↑{n}", negative: "↓{n}"}  → ↑5 / ↓3 / 0
+ *    {positive: "涨{n}", negative: "跌{n}"} → 涨5 / 跌3
+ *    {positive: "{n}↑", negative: "{n}↓"}  → 5↑ / 3↓
+ *    {zero: "持平"}                        → 16 / -20 / 持平
+ *  某一类留空 = 该类的默认写法 (正数原值、负数带负号、零为 0)。 */
+export interface ColumnNumberFormat {
+  positive?: string
+  negative?: string
+  zero?: string
+}
+
 /** 单元格显示规则 — 数值列通用（内置数值列 / 扩展数值列）。
  *  先用表达式把原始值变换为显示值，再按显示值正负着色；两步各自可空。 */
 export interface ColumnDisplayRule {
@@ -54,8 +89,12 @@ export interface ColumnDisplayRule {
   color?: 'none' | 'sign' | 'invert'
   /** 小数位 0–6；缺省=整数不带小数、否则 2 位 */
   decimals?: number
-  /** 正数前加 "+"（如 +16） */
+  /** 符号模板 (推荐)。{n} 为绝对值，按正/负/零分别套用 */
+  format?: ColumnNumberFormat
+  /** @deprecated 用 format.positive = "+{n}" 代替；旧配置仍生效 */
   plusSign?: boolean
+  /** @deprecated 用 format = {positive: "↑{n}", negative: "↓{n}"} 代替；旧配置仍生效 */
+  arrows?: boolean
 }
 
 /** 合成列引用项：模板 {别名} 处显示该列的值（沿用该列自己的显示规则与着色） */
@@ -87,6 +126,8 @@ export interface CandleColumnConfig {
   days?: number
   /** 日k底部量带; 默认 false。本列自管 — 与分时副图各自独立开关 */
   volume?: boolean
+  /** 使用个股详情的涨跌停、炸板和翘板实体色。 */
+  eventColors?: boolean
 }
 
 /** 日k列配置默认值（与改造前 MiniCandlestick 硬编码值一致） */
@@ -97,6 +138,7 @@ export const DEFAULT_CANDLE_CONFIG: Required<CandleColumnConfig> = {
   disabledHeight: 40,
   days: 12,
   volume: false,
+  eventColors: false,
 }
 
 /** 日k / 分时联动配置。唯一持久化位置：builtin:intraday 列的 intradayConfig.link。
@@ -262,6 +304,7 @@ export interface ResolvedCandleConfig {
   days: number
   /** c.volume === true 归一 (本列自管, 与日k独立) */
   volume: boolean
+  eventColors: boolean
 }
 
 /**
@@ -278,8 +321,9 @@ export function resolveCandleConfig(cfg: CandleColumnConfig | undefined, link?: 
     enabledHeight:  linkH ?? clampNum(c.enabledHeight, CANDLE_BOUNDS.enabledHeight, DEFAULT_CANDLE_CONFIG.enabledHeight),
     disabledWidth:  clampNum(c.disabledWidth,    CANDLE_BOUNDS.disabledWidth,   DEFAULT_CANDLE_CONFIG.disabledWidth),
     disabledHeight: clampNum(c.disabledHeight,   CANDLE_BOUNDS.disabledHeight,  DEFAULT_CANDLE_CONFIG.disabledHeight),
-    days:           clampNum(c.days,             CANDLE_BOUNDS.days,            DEFAULT_CANDLE_CONFIG.days),
+    days:           Math.trunc(clampNum(c.days, CANDLE_BOUNDS.days, DEFAULT_CANDLE_CONFIG.days)),
     volume:         c.volume === true,
+    eventColors:    c.eventColors === true,
   }
 }
 

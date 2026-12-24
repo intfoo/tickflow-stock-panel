@@ -37,6 +37,7 @@ from tivelo_backtest.legacy.simulator import (
     _resolve_signal_id as _resolve_signal_id,
 )
 
+from app.backtest import contribution
 from app.backtest.matrix import (
     MarketDataMatrix,
     MarketMatrix,
@@ -766,11 +767,8 @@ class BacktestEngine:
 
         # 仅在矩阵携带 price_scale (hfq/dynamic) 时读取原始成交价分钟K;
         # 默认前复权 (price_scale is None) 必须读前复权分钟K, 保持与日线 OHLC / reference_price 同基准。
-        reader = (
-            getattr(repo, "get_minute_for_backtest", None) or repo.get_minute_by_dates
-            if raw_prices
-            else repo.get_minute_by_dates
-        )
+        adjusted_reader = getattr(repo, "get_persisted_minute_by_dates", None) or repo.get_minute_by_dates
+        reader = (getattr(repo, "get_minute_for_backtest", None) or adjusted_reader) if raw_prices else adjusted_reader
         for i in range(0, len(date_objs), BATCH):
             batch = date_objs[i:i + BATCH]
             try:
@@ -812,6 +810,23 @@ class BacktestEngine:
             )
         )
 
+    @staticmethod
+    def _attach_contributions(
+        result: SimResult,
+        *,
+        matrix: MarketMatrix | None = None,
+        panel: pl.DataFrame | None = None,
+    ) -> SimResult:
+        """回测标的市值贡献归因 (fork 私有): 上游独立包 SimResult 不含该字段。"""
+        if result.trades and matrix is not None:
+            contributions = contribution.from_market_matrix(result.trades, matrix)
+        elif result.trades and panel is not None:
+            contributions = contribution.from_panel(result.trades, panel)
+        else:
+            contributions = []
+        result.symbol_contributions = contributions  # type: ignore[attr-defined]
+        return result
+
     def simulate(
         self,
         panel: pl.DataFrame,
@@ -821,9 +836,10 @@ class BacktestEngine:
         entry_signal_ids: list[str] | None = None,
         exit_signal_ids: list[str] | None = None,
     ) -> SimResult:
-        return self._execution().simulate(
+        result = self._execution().simulate(
             panel, entries, exits, config, entry_signal_ids, exit_signal_ids
         )
+        return self._attach_contributions(result, panel=panel)
 
     def simulate_independent_candidates(
         self,
@@ -836,7 +852,7 @@ class BacktestEngine:
         entry_signal_ids: list[str] | None = None,
         exit_signal_ids: list[str] | None = None,
     ) -> SimResult:
-        return self._execution().simulate_independent_candidates(
+        result = self._execution().simulate_independent_candidates(
             panel,
             entries,
             exits,
@@ -846,6 +862,7 @@ class BacktestEngine:
             entry_signal_ids,
             exit_signal_ids,
         )
+        return self._attach_contributions(result, panel=panel)
 
     _resolve_entry_prices = staticmethod(LegacySimulator._resolve_entry_prices)
 
@@ -858,9 +875,10 @@ class BacktestEngine:
         cancel_event: threading.Event | None,
         options: SimulationOptions | None = None,
     ) -> SimResult:
-        return self._execution()._simulate_independent_matrix(
+        result = self._execution()._simulate_independent_matrix(
             matrix, raw_candidates, config, progress_cb, cancel_event, options
         )
+        return self._attach_contributions(result, matrix=matrix)
 
     def simulate_independent_market_matrix(
         self,
@@ -871,9 +889,10 @@ class BacktestEngine:
         cancel_event: threading.Event | None = None,
         options: SimulationOptions | None = None,
     ) -> SimResult:
-        return self._execution().simulate_independent_market_matrix(
+        result = self._execution().simulate_independent_market_matrix(
             matrix, raw_candidates, config, progress_cb, cancel_event, options
         )
+        return self._attach_contributions(result, matrix=matrix)
 
     def simulate_independent_candidates_legacy(
         self,
@@ -886,7 +905,7 @@ class BacktestEngine:
         entry_signal_ids: list[str] | None = None,
         exit_signal_ids: list[str] | None = None,
     ) -> SimResult:
-        return self._execution().simulate_independent_candidates_legacy(
+        result = self._execution().simulate_independent_candidates_legacy(
             panel,
             entries,
             exits,
@@ -896,6 +915,7 @@ class BacktestEngine:
             entry_signal_ids,
             exit_signal_ids,
         )
+        return self._attach_contributions(result, panel=panel)
 
     _resolve_minute_fill = staticmethod(LegacySimulator._resolve_minute_fill)
 
@@ -912,7 +932,7 @@ class BacktestEngine:
         entry_signal_ids: list[str] | None = None,
         exit_signal_ids: list[str] | None = None,
     ) -> SimResult:
-        return self._execution().simulate_portfolio(
+        result = self._execution().simulate_portfolio(
             panel,
             entries,
             exits,
@@ -922,6 +942,7 @@ class BacktestEngine:
             entry_signal_ids,
             exit_signal_ids,
         )
+        return self._attach_contributions(result, panel=panel)
 
     def simulate_market_matrix(
         self,
@@ -931,9 +952,10 @@ class BacktestEngine:
         cancel_event: threading.Event | None = None,
         options: SimulationOptions | None = None,
     ) -> SimResult:
-        return self._execution().simulate_market_matrix(
+        result = self._execution().simulate_market_matrix(
             matrix, config, progress_cb, cancel_event, options
         )
+        return self._attach_contributions(result, matrix=matrix)
 
     def _simulate_portfolio_matrix(
         self,
@@ -943,9 +965,10 @@ class BacktestEngine:
         cancel_event: threading.Event | None,
         options: SimulationOptions | None = None,
     ) -> SimResult:
-        return self._execution()._simulate_portfolio_matrix(
+        result = self._execution()._simulate_portfolio_matrix(
             matrix, config, progress_cb, cancel_event, options
         )
+        return self._attach_contributions(result, matrix=matrix)
 
     def simulate_portfolio_legacy(
         self,
@@ -958,7 +981,7 @@ class BacktestEngine:
         entry_signal_ids: list[str] | None = None,
         exit_signal_ids: list[str] | None = None,
     ) -> SimResult:
-        return self._execution().simulate_portfolio_legacy(
+        result = self._execution().simulate_portfolio_legacy(
             panel,
             entries,
             exits,
@@ -968,6 +991,7 @@ class BacktestEngine:
             entry_signal_ids,
             exit_signal_ids,
         )
+        return self._attach_contributions(result, panel=panel)
 
     _reconcile_terminal_curve = staticmethod(LegacySimulator._reconcile_terminal_curve)
 

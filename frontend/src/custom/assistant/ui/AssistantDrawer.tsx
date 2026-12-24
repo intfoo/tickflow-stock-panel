@@ -34,6 +34,8 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { cn } from '@/lib/cn'
 import { api } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
+import { getPageScale } from '@/lib/pageZoom'
+import { RUNNINGHUB_API_URL, RUNNINGHUB_PROMO, useDeepSeekFlashOffer } from '@/lib/sponsor-discount'
 import { usePreferences } from '@/lib/useSharedQueries'
 import {
   fetchAssistantStatus,
@@ -52,25 +54,41 @@ import {
   useAssistantStore,
 } from '../store'
 import { AssistantMessageView } from './messages'
+import './AssistantDrawer.css'
 
 const EASE_SMOOTH: [number, number, number, number] = [0.16, 1, 0.3, 1]
 
-const WIDTH_STORAGE_KEY = 'assistant.width.v1'
-const DEFAULT_WIDTH = 720
+const WIDTH_STORAGE_KEY = 'assistant.width.v2'
 const MIN_WIDTH = 480
 
-const MODELFLARE_PROMO_URL = 'https://modelflare.dev/sign-up?partner=CFYSN0AM2APC'
 // 沿用已有的关闭记录，切换赞助内容时也遵循用户选择的隐藏时长。
 const PROMO_DISMISS_KEY = 'assistant.rh_promo.dismissed_at.v1'
 const PROMO_SNOOZE_MS = 7 * 24 * 60 * 60 * 1000
 
-function loadWidth(): number {
+/** 读取桌面端常驻侧栏当前占用宽度（折算 #root 缩放后的布局像素）；移动端抽屉不扣除。 */
+function getSidebarWidth(): number {
+  const el = document.getElementById('tsp-sidebar')
+  if (!el) return 0
+  if (window.getComputedStyle(el).position === 'fixed') return 0
+  const rect = el.getBoundingClientRect()
+  if (rect.right <= 0 || rect.width <= 0) return 0
+  return Math.max(0, Math.round(rect.right / getPageScale()))
+}
+
+/** 默认铺满侧栏右侧全部可用宽度（不覆盖侧边栏）。 */
+function getAvailableWidth(): number {
+  const rootWidth = document.getElementById('root')?.clientWidth
+  const viewportWidth = rootWidth && rootWidth > 0 ? rootWidth : Math.round(window.innerWidth / getPageScale())
+  return Math.max(320, viewportWidth - getSidebarWidth())
+}
+
+function loadSavedWidth(): number | null {
   try {
     const raw = localStorage.getItem(WIDTH_STORAGE_KEY)
     const value = raw ? Number.parseInt(raw, 10) : Number.NaN
-    return Number.isFinite(value) && value >= MIN_WIDTH ? value : DEFAULT_WIDTH
+    return Number.isFinite(value) && value >= MIN_WIDTH ? value : null
   } catch {
-    return DEFAULT_WIDTH
+    return null
   }
 }
 
@@ -81,9 +99,9 @@ function saveWidth(width: number) {
 }
 
 function clampWidth(width: number): number {
-  // 右缘贴齐, 至少给页面主体留 64px 上下文。
-  const maxWidth = Math.max(MIN_WIDTH, window.innerWidth - 64)
-  return Math.min(Math.max(width, MIN_WIDTH), maxWidth)
+  const maxWidth = getAvailableWidth()
+  const minWidth = Math.min(MIN_WIDTH, maxWidth)
+  return Math.min(Math.max(width, minWidth), maxWidth)
 }
 
 export function AssistantDrawer() {
@@ -134,9 +152,17 @@ function DrawerPanel({
   const { sessions, activeId } = useAssistantStore()
   const [status, setStatus] = useState<AssistantStatus | null>(null)
   const [suggests, setSuggests] = useState<QuickSuggest[]>([])
-  const [width, setWidth] = useState(() => clampWidth(loadWidth()))
+  const customWidthRef = useRef(loadSavedWidth() !== null)
+  const [width, setWidth] = useState(() => {
+    const saved = loadSavedWidth()
+    return clampWidth(saved ?? getAvailableWidth())
+  })
   const panelRef = useRef<HTMLElement>(null)
-  const draggingRef = useRef(false)
+  const dragRef = useRef<{ active: boolean; startX: number; startWidth: number }>({
+    active: false,
+    startX: 0,
+    startWidth: 0,
+  })
 
   useEffect(() => {
     let cancelled = false
@@ -145,28 +171,43 @@ function DrawerPanel({
     return () => { cancelled = true }
   }, [])
 
-  // 窗口缩放后重新夹取宽度, 保证面板不越出视口。
+  // 窗口缩放或侧栏展开/收起时同步宽度: 未手动拖拽过则始终铺满侧栏右侧, 否则按新上限夹取。
   useEffect(() => {
-    const onResize = () => setWidth(prev => clampWidth(prev))
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
+    const syncWidth = () => {
+      setWidth(prev => (customWidthRef.current ? clampWidth(prev) : getAvailableWidth()))
+    }
+    window.addEventListener('resize', syncWidth)
+    const sidebar = document.getElementById('tsp-sidebar')
+    const observer = sidebar && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncWidth) : null
+    if (sidebar && observer) observer.observe(sidebar)
+    return () => {
+      window.removeEventListener('resize', syncWidth)
+      observer?.disconnect()
+    }
   }, [])
 
-  // 拖拽期间直接改 DOM(60fps), 松手才提交 state + 持久化。
+  // 拖拽期间用相对位移 Δx ÷ getPageScale() 直接改 DOM(60fps), 松手才提交 state + 持久化。
+  // 相比直接用 window.innerWidth - clientX, 能同时避免页面缩放偏移、滚动条误差和抓取点跳变。
+  const calcDragWidth = (clientX: number) => {
+    const delta = (dragRef.current.startX - clientX) / getPageScale()
+    return clampWidth(Math.round(dragRef.current.startWidth + delta))
+  }
   const onHandlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     event.preventDefault()
     event.currentTarget.setPointerCapture(event.pointerId)
-    draggingRef.current = true
+    const currentWidth = panelRef.current?.offsetWidth ?? width
+    dragRef.current = { active: true, startX: event.clientX, startWidth: currentWidth }
   }
   const onHandlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (!draggingRef.current) return
+    if (!dragRef.current.active) return
     const el = panelRef.current
-    if (el) el.style.width = `${clampWidth(window.innerWidth - event.clientX)}px`
+    if (el) el.style.width = `${calcDragWidth(event.clientX)}px`
   }
   const onHandlePointerEnd = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (!draggingRef.current) return
-    draggingRef.current = false
-    const finalWidth = clampWidth(window.innerWidth - event.clientX)
+    if (!dragRef.current.active) return
+    dragRef.current.active = false
+    const finalWidth = calcDragWidth(event.clientX)
+    customWidthRef.current = true
     setWidth(finalWidth)
     saveWidth(finalWidth)
   }
@@ -190,7 +231,7 @@ function DrawerPanel({
       <MessageList messages={messages} sending={sending} status={status} suggests={suggests} />
       <InputArea sending={sending} blocked={status ? !status.supports_tools : false} />
 
-      {/* 左缘拖拽调宽 */}
+      {/* 左缘拖拽调宽: 12px 命中区居中跨在 1px 左边框两侧, 避免仅靠内侧导致触发点偏右 */}
       <div
         role="separator"
         aria-orientation="vertical"
@@ -199,7 +240,7 @@ function DrawerPanel({
         onPointerMove={onHandlePointerMove}
         onPointerUp={onHandlePointerEnd}
         onLostPointerCapture={onHandlePointerEnd}
-        className="group/handle absolute inset-y-0 left-0 z-10 w-1.5 cursor-col-resize touch-none"
+        className="group/handle absolute inset-y-0 -left-1.5 z-10 w-3 cursor-col-resize touch-none"
         title="拖拽调整宽度"
       >
         <span className="absolute left-1/2 top-1/2 h-10 w-[3px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-accent/50 opacity-0 transition-opacity duration-150 ease-smooth group-hover/handle:opacity-100" />
@@ -208,11 +249,11 @@ function DrawerPanel({
   )
 }
 
-/** 助手赞助横幅: 嵌在抽屉标题行中间, 单行跑马灯横向滚动(悬停暂停),
- * 琥珀色高亮(深浅主题各取一档), 可点击跳转邀请链接。
- * 点 X 后一周(7 天)内不再显示 —— 时间戳持久化到 localStorage; DrawerPanel 随抽屉
- * 开合挂载/卸载, 每次点开对话框重新检查是否已到期, 到期后自动恢复。 */
+const PROMO_HIGHLIGHT = 'font-medium text-amber-600 dark:text-amber-400'
+
+/** 只滚动链接文案，礼物图标和关闭按钮固定。 */
 function AssistantPromoBanner() {
+  const offer = useDeepSeekFlashOffer()
   const [dismissed, setDismissed] = useState(() => {
     try {
       const ts = Number(localStorage.getItem(PROMO_DISMISS_KEY))
@@ -224,32 +265,28 @@ function AssistantPromoBanner() {
     setDismissed(true)
     try { localStorage.setItem(PROMO_DISMISS_KEY, String(Date.now())) } catch { /* 存储不可用时仅本次关闭 */ }
   }
-  // 窗口(overflow-hidden)裁剪滚动内容, 礼包图标与 X 按钮在窗口外, 永不被文字盖住;
-  // 轨道 w-max 按内容撑宽, 份数为偶数时 translateX(-50%) 恰好位移整份文案宽度,
-  // 循环回跳视觉无缝。4 份保证极宽抽屉下窗口内也始终有内容。
   return (
-    <div className="group flex min-w-0 flex-1 items-center gap-1.5 rounded-btn border border-amber-400/30 bg-amber-400/15 py-1 pl-2 pr-1 dark:border-amber-400/25 dark:bg-amber-400/10">
-      <Gift className="h-3 w-3 shrink-0 text-amber-600 dark:text-amber-400" />
+    <div className="assistant-promo flex min-w-0 flex-1 items-center gap-1.5 rounded-btn border border-amber-400/30 bg-amber-400/15 py-1 pl-2 pr-1 dark:border-amber-400/25 dark:bg-amber-400/10">
+      <Gift role="img" aria-label="推广" className="h-3 w-3 shrink-0 text-amber-600 dark:text-amber-400" />
       <a
-        href={MODELFLARE_PROMO_URL}
+        href={RUNNINGHUB_API_URL}
         target="_blank"
-        rel="noreferrer"
-        title="前往 Modelflare 注册"
-        className="min-w-0 flex-1 overflow-hidden text-[10px] leading-relaxed text-secondary transition-colors hover:text-foreground"
+        rel="noopener noreferrer sponsored"
+        title="前往 RunningHub 查看对话、生图和视频模型。Seedance 报价适用于 720p 在线工具，价格和优惠时段以官网为准。"
+        className="min-w-0 flex-1 overflow-clip text-[11px] text-secondary transition-colors hover:text-foreground focus-visible:-outline-offset-2"
       >
-        <div className="flex w-max animate-[assistant-promo-marquee_26s_linear_infinite] whitespace-nowrap motion-reduce:animate-none group-hover:[animation-play-state:paused] group-focus-within:[animation-play-state:paused]">
-          {[0, 1, 2, 3].map(index => (
-            <span key={index} aria-hidden={index > 0} className="flex shrink-0 items-center gap-1 pr-8">
-              <strong className="font-medium text-amber-600 dark:text-amber-400">Modelflare</strong>
-              <span>· 单笔充值满 US$20 解锁</span>
-              <strong className="font-medium text-amber-600 dark:text-amber-400">GPT 0.015x</strong>
-              <span>，满 US$50 解锁</span>
-              <strong className="font-medium text-amber-600 dark:text-amber-400">Claude 0.1x</strong>
-              <span>· 指定 OpenAI 分组每日缓存保障 65% / 75% / 85%</span>
-              <span>· 前往注册</span>
+        <span className="assistant-promo-track flex motion-safe:w-max motion-safe:min-w-[200%] motion-safe:whitespace-nowrap">
+          {[0, 1].map(index => (
+            <span key={index} aria-hidden={index > 0} className="flex-auto text-center motion-safe:px-3 motion-reduce:text-balance">
+              <strong className={PROMO_HIGHLIGHT}>RunningHub</strong>
+              {' · '}<span className="inline-block">{RUNNINGHUB_PROMO.videoTool}低至 <strong className={PROMO_HIGHLIGHT}>{RUNNINGHUB_PROMO.videoPrice}</strong></span>
+              {offer && <> · <strong className={`${PROMO_HIGHLIGHT} inline-block`}>{offer}</strong></>}
+              {' · '}<span className="inline-block">{RUNNINGHUB_PROMO.image}</span>
+              {' · '}<span className="inline-block">{RUNNINGHUB_PROMO.catalog}</span>{' · '}
+              <strong className={`${PROMO_HIGHLIGHT} whitespace-nowrap`}>官网体验 ↗</strong>
             </span>
           ))}
-        </div>
+        </span>
       </a>
       <button
         onClick={snooze}
@@ -278,12 +315,12 @@ function DrawerHeader({
   const [settingsOpen, setSettingsOpen] = useState(false)
 
   return (
-    <div className="relative flex h-14 shrink-0 items-center gap-2 border-b border-border px-4">
+    <div className="assistant-header relative flex min-h-14 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border px-4 py-2">
       <Sparkles className="h-4 w-4 shrink-0 text-accent" />
       <span className="shrink-0 text-sm font-semibold text-foreground">AI 助手</span>
       {status?.model && (
         <span
-          className="min-w-0 truncate rounded-btn bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-muted"
+          className="min-w-0 max-w-[min(30%,calc(100%_-_232px))] truncate rounded-btn bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-muted"
           title={`模型: ${status.model}\n供应商: ${status.provider ?? '-'}`}
         >
           {status.model}
@@ -341,7 +378,7 @@ function AssistantSettingsMenu({ onDone }: { onDone: () => void }) {
         <div className="min-w-0">
           <div className="text-xs font-medium text-foreground">动作工具免确认</div>
           <div className="mt-1 text-[11px] leading-relaxed text-muted">
-            打开后创建信号/策略、回测、加自选、数据补全不再逐次弹确认卡, 直接执行。
+            打开后创建信号或策略、回测、加自选、数据补全可直接执行。向 AI 发送自选、持仓提醒、信号、扩展表目录或记录仍需逐次确认。
           </div>
         </div>
         <button
@@ -753,7 +790,7 @@ function InputArea({ sending, blocked }: { sending: boolean; blocked: boolean })
       </div>
       <div className="mt-2 flex items-center justify-between gap-2 px-1">
         <p className="text-[10px] leading-relaxed text-muted">
-          回答基于本地数据, 不构成投资建议
+          消息和工具结果交给所选 AI 服务处理。AI 生成内容仅供研究，不构成投资建议。
         </p>
         <span className="shrink-0 text-[10px] text-muted/70">
           Enter 发送 · ⌘K 呼出 · 左缘拖拽调宽

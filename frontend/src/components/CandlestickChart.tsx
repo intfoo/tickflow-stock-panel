@@ -10,6 +10,7 @@ import {
   type HistogramData,
 } from 'lightweight-charts'
 import { useChartTheme } from '@/lib/theme'
+import { isCandleBullish, isFlatBearishCandle } from '@/lib/chart-types'
 
 export interface OHLC {
   date: string
@@ -152,20 +153,25 @@ export function CandlestickChart({ data, height = 480 }: Props) {
     if (!chartRef.current || !candleRef.current || !volRef.current || data.length === 0) return
 
     candleRef.current.setData(
-      data.map(d => ({
+      data.map((d, index) => ({
         time: d.date as any,
         open: d.open,
         high: d.high,
         low: d.low,
         close: d.close,
+        ...(isFlatBearishCandle(d, data[index - 1]?.close)
+          ? { color: ctRef.current.bear, borderColor: ctRef.current.bear, wickColor: ctRef.current.bear }
+          : {}),
       })) as CandlestickData[],
     )
 
     volRef.current.setData(
-      data.map(d => ({
+      data.map((d, index) => ({
         time: d.date as any,
         value: d.volume ?? 0,
-        color: d.close >= d.open ? ctRef.current.bullAlpha(0.4) : ctRef.current.bearAlpha(0.4),
+        color: isCandleBullish(d, data[index - 1]?.close)
+          ? ctRef.current.bullAlpha(0.4)
+          : ctRef.current.bearAlpha(0.4),
       })) as HistogramData[],
     )
 
