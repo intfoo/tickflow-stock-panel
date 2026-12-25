@@ -37,7 +37,7 @@ class FakeJobStore:
         self.jobs[jid]["status"] = "succeeded"
         self.jobs[jid]["result"] = result
 
-    def fail(self, jid: str, error: str) -> None:
+    def fail(self, jid: str, error: str, **kwargs) -> None:
         self.jobs[jid]["status"] = "failed"
         self.jobs[jid]["error"] = error
 
@@ -106,7 +106,8 @@ def test_soft_failure_pipeline_stage_error_not_retried(fakes):
 
     daily_pipeline._run_tracked(_soft, "daily_pipeline", retry=True)
     assert store.jobs["job1"]["status"] == "failed"
-    assert "index/etf sync" in store.jobs["job1"]["error"]
+    # 上游安全契约: PipelineStageError 只透传已脱敏的名单提示, 其余阶段用通用文案
+    assert store.jobs["job1"]["error"] == "scheduled daily_pipeline failed"
     assert sched.jobs == []  # 软失败不重试
 
 

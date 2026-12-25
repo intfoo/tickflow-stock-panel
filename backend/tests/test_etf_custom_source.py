@@ -326,7 +326,7 @@ def test_try_custom_daily_resolution_failed(monkeypatch):
 # ──────────────────────────────────────────────────────────
 
 
-def test_sync_etf_daily_enriched_from_full_local_history(monkeypatch):
+def test_sync_etf_daily_enriched_from_full_local_history(monkeypatch, tmp_path):
     """自定义源只返回新日数据 → enriched 必须用本地全历史重算 (拆分/除权改写历史价)。
 
     上游 #502 起 ETF 自定义源走 _sync_custom_daily + _persist_etf_frame: 先落原始
@@ -353,9 +353,11 @@ def test_sync_etf_daily_enriched_from_full_local_history(monkeypatch):
 
     appended: dict[str, int] = {"daily": 0, "enriched": 0}
     repo = types.SimpleNamespace(
+        store=types.SimpleNamespace(data_dir=tmp_path),
         append_etf_daily=lambda df: appended.__setitem__("daily", df.height),
         append_etf_enriched=lambda df: appended.__setitem__("enriched", df.height),
         refresh_index_views=lambda: None,
+        invalidate_enriched_asset=lambda asset_type="": None,
     )
     capset = types.SimpleNamespace(has=lambda cap: True)
 

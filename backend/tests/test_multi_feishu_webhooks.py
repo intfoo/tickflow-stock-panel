@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import zipfile
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -248,14 +249,15 @@ def test_webhook_test_supports_extra_feishu_channel(monkeypatch):
         ) or True,
     )
 
-    result = run_webhook_test(WebhookTestIn(channel="feishu:short"))
+    stub_request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
+    result = run_webhook_test(WebhookTestIn(channel="feishu:short"), stub_request)
     assert result["ok"] is True
     assert captured["url"] == FEISHU_2
     assert captured["secret"] == "s2"
     assert "短线群" in captured["body"]
     assert captured["max_attempts"] == 1
 
-    missing = run_webhook_test(WebhookTestIn(channel="feishu:nonexistent"))
+    missing = run_webhook_test(WebhookTestIn(channel="feishu:nonexistent"), stub_request)
     assert missing["ok"] is False
     assert "未找到" in missing["detail"]
 

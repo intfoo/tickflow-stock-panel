@@ -936,8 +936,6 @@ def sync_adj_factor(symbols: list[str], repo: KlineRepository,
             raw = _sdk_call_with_deadline(lambda chunk=chunk: tf.klines.ex_factors(chunk, **sdk_kwargs))
             normalized = _normalize_adj_factor(raw)
             if not normalized.is_empty():
-                if asset_type == "etf" and not normalized["symbol"].is_in(chunk).all():
-                    raise ProviderRequestError("除权因子源返回了未请求的 ETF 标的")
                 all_dfs.append(normalized)
             logger.debug("adj_factor chunk %d/%d: %d symbols", i + 1, len(chunks), len(chunk))
         except SDKCallTimeoutError as e:

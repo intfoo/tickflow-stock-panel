@@ -1,12 +1,14 @@
 """回测引擎的共享数据加载及 Tivelo 撮合与统计适配。"""
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import logging
 import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import TYPE_CHECKING
 
@@ -58,6 +60,13 @@ if TYPE_CHECKING:
     from app.backtest.snapshot import SnapshotDailySource
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class SimulationResult(SimResult):
+    """携带 fork 私有标的贡献归因字段的回测结果 (序列化契约与上游前一致)。"""
+
+    symbol_contributions: list[dict] = field(default_factory=list)
 
 
 def history_load_start(engine, start: date, asset_type: str, bars: int, *, minimum_days: int = 120) -> date:
@@ -817,15 +826,19 @@ class BacktestEngine:
         matrix: MarketMatrix | None = None,
         panel: pl.DataFrame | None = None,
     ) -> SimResult:
-        """回测标的市值贡献归因 (fork 私有): 上游独立包 SimResult 不含该字段。"""
+        """回测标的市值贡献归因 (fork 私有): 上游独立包 SimResult 不含该字段。
+
+        返回本地 dataclass 子类而非动态挂属性, 让 dataclasses.asdict / 序列化
+        与基线夹具保持包含 ``symbol_contributions`` 的旧契约。
+        """
         if result.trades and matrix is not None:
             contributions = contribution.from_market_matrix(result.trades, matrix)
         elif result.trades and panel is not None:
             contributions = contribution.from_panel(result.trades, panel)
         else:
             contributions = []
-        result.symbol_contributions = contributions  # type: ignore[attr-defined]
-        return result
+        base = {f.name: getattr(result, f.name) for f in dataclasses.fields(result)}
+        return SimulationResult(**base, symbol_contributions=contributions)
 
     def simulate(
         self,
